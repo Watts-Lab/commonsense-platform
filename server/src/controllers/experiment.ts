@@ -234,7 +234,12 @@ export const saveIndividual = async (
         individualData.experimentInfo,
       );
     }
-  } catch {}
+  } catch (error) {
+    console.error(
+      '[saveIndividual] save or country-rating credit failed',
+      error,
+    );
+  }
 
   res.json({ ok: true });
 };
@@ -307,7 +312,9 @@ export const saveExperiment = async (
           );
         }
       }
-    } catch (_counterError) {}
+    } catch (error) {
+      console.error('[saveExperiment] country-rating update failed', error);
+    }
 
     try {
       const finished = await experimentModel.findByPk(experimentId, {
@@ -315,7 +322,12 @@ export const saveExperiment = async (
       });
       const sessionId = finished?.get('sessionId') as string | undefined;
       if (sessionId) await creditFinishedExperiment(experimentId, sessionId);
-    } catch {}
+    } catch (error) {
+      console.error(
+        '[saveExperiment] self-reported country credit failed',
+        error,
+      );
+    }
 
     try {
       await sendMetaEvent({

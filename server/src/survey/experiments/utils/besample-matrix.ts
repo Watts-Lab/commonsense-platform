@@ -233,19 +233,70 @@ export async function computeActiveSet(
   return activeSet;
 }
 
-// +1 confirmedCount per unique statement for this country, inside the caller's transaction.
+function sortedUnique(ids: number[]): number[] {
+  return Array.from(new Set(ids)).sort((a, b) => a - b);
+}
+
+// Creates any missing (statement, country) cells. Call it before -- not inside --
+// a transaction that increments them: it commits on its own, so the
+// transaction only ever takes row locks through incrementConfirmed's single
+// UPDATE.
+export async function ensureCells(
+  countryCode: string,
+  statementIds: number[],
+): Promise<void> {
+  const ids = sortedUnique(statementIds);
+  if (ids.length === 0) return;
+  await statementcountryratings.bulkCreate(
+    ids.map((statementId) => ({ statementId, countryCode })),
+    { ignoreDuplicates: true },
+  );
+}
+
+// +1 confirmedCount per unique statement for this country, as one UPDATE inside
+// the caller's transaction. Incrementing row by row let two concurrent
+// transactions lock the same cells in opposite orders and deadlock (the loser
+// rolled back and its credit was lost). Cells must exist (ensureCells).
 export async function incrementConfirmed(
   countryCode: string,
   statementIds: number[],
   transaction: Transaction,
 ): Promise<void> {
-  for (const statementId of Array.from(new Set(statementIds))) {
-    const [row] = await statementcountryratings.findOrCreate({
-      where: { statementId, countryCode },
-      defaults: { statementId, countryCode, confirmedCount: 0 },
+  const ids = sortedUnique(statementIds);
+  if (ids.length === 0) return;
+  await statementcountryratings.update(
+    {
+      confirmedCount: Sequelize.literal(
+        'confirmedCount + 1',
+      ) as unknown as number,
+    },
+    {
+      where: { countryCode, statementId: { [Op.in]: ids } },
       transaction,
-    });
-    await row.increment('confirmedCount', { by: 1, transaction });
+    },
+  );
+}
+
+const RETRYABLE_LOCK_ERRORS = new Set([
+  'ER_LOCK_DEADLOCK',
+  'ER_LOCK_WAIT_TIMEOUT',
+]);
+
+// Re-runs a whole transaction when InnoDB picks it as a deadlock victim or its
+// lock wait times out; anything else is rethrown immediately.
+export async function withLockRetry<T>(
+  run: () => Promise<T>,
+  attempts = 3,
+): Promise<T> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      return await run();
+    } catch (error) {
+      const code = (error as { parent?: { code?: string } }).parent?.code;
+      if (attempt >= attempts || !code || !RETRYABLE_LOCK_ERRORS.has(code)) {
+        throw error;
+      }
+    }
   }
 }
 
@@ -255,27 +306,30 @@ export async function bumpCountryRatings(
   statementIds: number[],
   releaseReservation = false,
 ): Promise<void> {
-  const uniqueIds = Array.from(new Set(statementIds));
+  const uniqueIds = sortedUnique(statementIds);
   if (uniqueIds.length === 0) return;
 
-  await db.sequelize.transaction(async (transaction) => {
-    await incrementConfirmed(countryCode, uniqueIds, transaction);
-    if (releaseReservation) {
-      await statementcountryratings.update(
-        {
-          pendingCount: Sequelize.literal(
-            'pendingCount - 1',
-          ) as unknown as number,
-        },
-        {
-          where: {
-            countryCode,
-            statementId: { [Op.in]: uniqueIds },
-            pendingCount: { [Op.gt]: 0 },
+  await ensureCells(countryCode, uniqueIds);
+  await withLockRetry(() =>
+    db.sequelize.transaction(async (transaction) => {
+      await incrementConfirmed(countryCode, uniqueIds, transaction);
+      if (releaseReservation) {
+        await statementcountryratings.update(
+          {
+            pendingCount: Sequelize.literal(
+              'pendingCount - 1',
+            ) as unknown as number,
           },
-          transaction,
-        },
-      );
-    }
-  });
+          {
+            where: {
+              countryCode,
+              statementId: { [Op.in]: uniqueIds },
+              pendingCount: { [Op.gt]: 0 },
+            },
+            transaction,
+          },
+        );
+      }
+    }),
+  );
 }

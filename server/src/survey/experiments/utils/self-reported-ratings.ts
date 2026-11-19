@@ -14,7 +14,11 @@
 // counting by `tc` country on completion and are never credited here.
 import { Op } from 'sequelize';
 import { answers, db, experiments, individuals } from '../../../db/models';
-import { incrementConfirmed } from './besample-matrix';
+import {
+  ensureCells,
+  incrementConfirmed,
+  withLockRetry,
+} from './besample-matrix';
 import { resolveCountryCodeFromName } from './country-codes';
 
 const DEMOGRAPHICS_TYPES = ['demographics', 'demographicsLongInternational'];
@@ -75,53 +79,64 @@ async function creditExperiment(
   sessionId: string,
   countryCode: string,
 ): Promise<void> {
-  await db.sequelize.transaction(async (transaction) => {
-    // Claiming the flag is atomic, so concurrent triggers credit once.
-    const [claimed] = await experiments.update(
-      { selfReportCredited: true },
-      {
-        where: { id: experimentId, finished: true, selfReportCredited: false },
-        transaction,
-      },
-    );
-    if (!claimed) return;
-
-    const experiment = await experiments.findByPk(experimentId, {
-      attributes: ['statementList'],
-      transaction,
-    });
-    const served = servedStatementIds(experiment?.get('statementList'));
-    if (served.length === 0) return;
-
-    // Only statements the participant actually answered count.
-    const answered = await answers.findAll({
-      where: { sessionId, statementId: served },
-      attributes: ['statementId'],
-      transaction,
-    });
-    const answeredIds = new Set(
-      answered.map((row) => row.get('statementId') as number),
-    );
-
-    // A statement this session already had credited through another
-    // experiment counts once per participant.
-    const otherCredited = await experiments.findAll({
-      where: {
-        sessionId,
-        selfReportCredited: true,
-        id: { [Op.ne]: experimentId },
-      },
-      attributes: ['statementList'],
-      transaction,
-    });
-    for (const row of otherCredited) {
-      for (const id of servedStatementIds(row.get('statementList'))) {
-        answeredIds.delete(id);
-      }
-    }
-
-    await incrementConfirmed(countryCode, [...answeredIds], transaction);
+  const experiment = await experiments.findByPk(experimentId, {
+    attributes: ['statementList', 'finished', 'selfReportCredited'],
   });
+  // Cheap early exit; the atomic claim below is what actually guards races.
+  if (!experiment?.get('finished') || experiment.get('selfReportCredited')) {
+    return;
+  }
+  const served = servedStatementIds(experiment.get('statementList'));
+
+  // Cells are created up front, outside the transaction (see ensureCells).
+  await ensureCells(countryCode, served);
+
+  await withLockRetry(() =>
+    db.sequelize.transaction(async (transaction) => {
+      // Claiming the flag is atomic, so concurrent triggers credit once.
+      const [claimed] = await experiments.update(
+        { selfReportCredited: true },
+        {
+          where: {
+            id: experimentId,
+            finished: true,
+            selfReportCredited: false,
+          },
+          transaction,
+        },
+      );
+      if (!claimed || served.length === 0) return;
+
+      // Only statements the participant actually answered count.
+      const answered = await answers.findAll({
+        where: { sessionId, statementId: served },
+        attributes: ['statementId'],
+        transaction,
+      });
+      const answeredIds = new Set(
+        answered.map((row) => row.get('statementId') as number),
+      );
+
+      // A statement this session already had credited through another
+      // experiment counts once per participant.
+      const otherCredited = await experiments.findAll({
+        where: {
+          sessionId,
+          selfReportCredited: true,
+          id: { [Op.ne]: experimentId },
+        },
+        attributes: ['statementList'],
+        transaction,
+      });
+      for (const row of otherCredited) {
+        for (const id of servedStatementIds(row.get('statementList'))) {
+          answeredIds.delete(id);
+        }
+      }
+
+      await incrementConfirmed(countryCode, [...answeredIds], transaction);
+    }),
+  );
 }
 
 // Called when an experiment finishes; uses the session's latest demographics.

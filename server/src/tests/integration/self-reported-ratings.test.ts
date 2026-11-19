@@ -148,7 +148,7 @@ describe('statementcountryratings from self-reported country', () => {
     const after = await counts();
     expect(after.get(`${s1}:${FRANCE}`)?.confirmed).toBe(1);
     expect(after.get(`${s2}:${FRANCE}`)?.confirmed).toBe(1);
-    expect(after.has(`${s3}:${FRANCE}`)).toBe(false);
+    expect(after.get(`${s3}:${FRANCE}`)?.confirmed ?? 0).toBe(0); // unanswered
     // Germany only held the reservation, now released, and gains no ratings.
     for (const id of [s1, s2, s3]) {
       expect(after.get(`${id}:${GERMANY}`)).toEqual({

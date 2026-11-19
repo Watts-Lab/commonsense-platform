@@ -1,3 +1,5 @@
+import { Op } from 'sequelize';
+
 const statementsFindAllMock = jest.fn();
 const ratingsFindAllMock = jest.fn();
 const ratingsFindOrCreateMock = jest.fn();
@@ -158,22 +160,47 @@ describe('besample-matrix', () => {
   });
 
   describe('bumpCountryRatings', () => {
-    it('dedupes statement ids and increments each row inside a transaction', async () => {
-      const incrementMock = jest.fn().mockResolvedValue(undefined);
-      ratingsFindOrCreateMock.mockImplementation(async () => [
-        { increment: incrementMock },
-        false,
-      ]);
+    it('creates missing cells first, then increments them in one sorted UPDATE inside a transaction', async () => {
+      await bumpCountryRatings('818', [2, 1, 2]);
 
-      await bumpCountryRatings('818', [1, 1, 2]);
-
-      expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(ratingsFindOrCreateMock).toHaveBeenCalledTimes(2); // deduped
-      expect(incrementMock).toHaveBeenCalledTimes(2);
-      expect(incrementMock).toHaveBeenCalledWith(
-        'confirmedCount',
-        expect.objectContaining({ by: 1 }),
+      // Cells are created outside the transaction, deduped and sorted.
+      expect(ratingsBulkCreateMock).toHaveBeenCalledWith(
+        [
+          { statementId: 1, countryCode: '818' },
+          { statementId: 2, countryCode: '818' },
+        ],
+        { ignoreDuplicates: true },
       );
+      expect(transactionMock).toHaveBeenCalledTimes(1);
+      // One UPDATE for every cell, so concurrent bumps can't lock in opposite orders.
+      expect(ratingsUpdateMock).toHaveBeenCalledTimes(1);
+      expect(ratingsUpdateMock.mock.calls[0][1].where).toEqual({
+        countryCode: '818',
+        statementId: { [Op.in]: [1, 2] },
+      });
+    });
+
+    it('retries the transaction when it is picked as a deadlock victim', async () => {
+      const deadlock = Object.assign(new Error('Deadlock found'), {
+        parent: { code: 'ER_LOCK_DEADLOCK' },
+      });
+      transactionMock
+        .mockImplementationOnce(() => Promise.reject(deadlock))
+        .mockImplementation((cb: (t: unknown) => unknown) => cb({}));
+
+      await bumpCountryRatings('818', [1]);
+
+      expect(transactionMock).toHaveBeenCalledTimes(2);
+      expect(ratingsUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry other errors', async () => {
+      transactionMock.mockImplementationOnce(() =>
+        Promise.reject(new Error('boom')),
+      );
+
+      await expect(bumpCountryRatings('818', [1])).rejects.toThrow('boom');
+      expect(transactionMock).toHaveBeenCalledTimes(1);
     });
 
     it('is a no-op for an empty statement list', async () => {
