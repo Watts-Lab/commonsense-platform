@@ -1,3 +1,4 @@
+import { Op } from 'sequelize';
 import { experiments } from '../../../db/models';
 
 export async function createExperiment(
@@ -7,11 +8,13 @@ export async function createExperiment(
   return newExperiment;
 }
 
-export async function updateExperiment(
-  experimentId: number,
-  experimentData: Record<string, unknown>,
-) {
-  return experiments.update(experimentData, {
-    where: { id: experimentId },
-  });
+// Marks the experiment finished. Resolves true only for the one call that
+// actually flips it: a repeated /save (retry, double submit, replayed request)
+// gets false, so per-completion side effects run exactly once.
+export async function finishExperiment(experimentId: number): Promise<boolean> {
+  const [affected] = await experiments.update(
+    { finished: true },
+    { where: { id: experimentId, finished: { [Op.or]: [false, null] } } },
+  );
+  return affected > 0;
 }

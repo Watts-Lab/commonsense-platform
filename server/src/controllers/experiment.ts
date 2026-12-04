@@ -5,12 +5,21 @@ import { answers, experiments as experimentModel } from '../db/models';
 import experiments from '../survey/experiments';
 import {
   createExperiment,
-  updateExperiment,
+  finishExperiment,
 } from '../survey/experiments/utils/save-experiment';
 import { saveIndividualDB } from '../survey/experiments/utils/save-individual';
 import { GetStatementsWeighted } from '../survey/treatments/weighted-random.treatment';
 import { stringy } from '../survey/treatments/utils/id-generator';
-import { bumpCountryRatings } from '../survey/experiments/utils/besample-matrix';
+import {
+  bumpCountryRatings,
+  releasePending,
+} from '../survey/experiments/utils/besample-matrix';
+import {
+  creditFinishedExperiment,
+  creditOnDemographics,
+  isDemographicsType,
+} from '../survey/experiments/utils/self-reported-ratings';
+import { isCountrySamplingType } from '../survey/experiments/utils/country-sampling-types';
 import { sendMetaEvent } from './meta';
 
 // CloudFront's 2-letter viewer country (e.g. "DE"); undefined when the request didn't pass through CloudFront.
@@ -214,7 +223,24 @@ export const saveIndividual = async (
     finished: true,
   };
 
-  saveIndividualDB(individualData).catch(() => {});
+  // Waits for the row (and, for demographics, the country-rating credit)
+  // before responding, so the client's next step -- the Result page, which
+  // finishes the experiment -- never races this credit. Failures are still
+  // swallowed and never block the participant.
+  try {
+    await saveIndividualDB(individualData);
+    if (isDemographicsType(individualData.informationType)) {
+      await creditOnDemographics(
+        individualData.sessionId as string,
+        individualData.experimentInfo,
+      );
+    }
+  } catch (error) {
+    console.error(
+      '[saveIndividual] save or country-rating credit failed',
+      error,
+    );
+  }
 
   res.json({ ok: true });
 };
@@ -246,31 +272,72 @@ export const saveExperiment = async (
   const eventSourceUrl = req.headers.referer || req.body.eventSourceUrl;
 
   try {
-    await updateExperiment(experimentId, { finished: true });
+    const justFinished = await finishExperiment(experimentId);
 
-    // Non-fatal: never block completion on a matrix update.
+    // Non-fatal: never block completion on a matrix update. Only the call
+    // that finished the row touches the matrix; a repeat would release the
+    // reservation again (freeing a slot another session holds) and, for tc,
+    // count the same ratings twice.
     try {
-      const experiment = await experimentModel.findByPk(experimentId, {
-        attributes: ['experimentType', 'experimentInfo', 'staleSwept'],
-      });
+      const experiment = justFinished
+        ? await experimentModel.findByPk(experimentId, {
+            attributes: ['experimentType', 'experimentInfo', 'staleSwept'],
+          })
+        : null;
       const experimentInfo = experiment?.get('experimentInfo') as
-        | { countryCode?: string; params?: { ids?: number[] } }
+        | {
+            countryCode?: string;
+            countrySource?: string;
+            params?: { ids?: number[] };
+          }
         | null
         | undefined;
 
       if (
-        experiment?.get('experimentType') === 'besample-sampling' &&
+        experiment &&
+        isCountrySamplingType(experiment.get('experimentType')) &&
         experimentInfo?.countryCode &&
         experimentInfo.params?.ids?.length
       ) {
-        // A sweep already released this reservation if the session finished late.
-        await bumpCountryRatings(
-          experimentInfo.countryCode,
-          experimentInfo.params.ids,
-          !experiment.get('staleSwept'),
-        );
+        // Read after finishing: the sweep only claims unfinished rows, so
+        // either it claimed this one first (staleSwept, already released) or
+        // it never will -- the reservation is released exactly once, for tc
+        // and geo assignments alike.
+        const holdsReservation = !experiment.get('staleSwept');
+        if (experimentInfo.countrySource === 'geo') {
+          // Organic participants are counted by self-reported country
+          // (below), never by viewerCountry; only free the reservation.
+          if (holdsReservation) {
+            await releasePending(
+              experimentInfo.countryCode,
+              experimentInfo.params.ids,
+            );
+          }
+        } else {
+          // Besample (tc) participants: counted by their tc country, as before.
+          await bumpCountryRatings(
+            experimentInfo.countryCode,
+            experimentInfo.params.ids,
+            holdsReservation,
+          );
+        }
       }
-    } catch (_counterError) {}
+    } catch (error) {
+      console.error('[saveExperiment] country-rating update failed', error);
+    }
+
+    try {
+      const finished = await experimentModel.findByPk(experimentId, {
+        attributes: ['sessionId'],
+      });
+      const sessionId = finished?.get('sessionId') as string | undefined;
+      if (sessionId) await creditFinishedExperiment(experimentId, sessionId);
+    } catch (error) {
+      console.error(
+        '[saveExperiment] self-reported country credit failed',
+        error,
+      );
+    }
 
     try {
       await sendMetaEvent({

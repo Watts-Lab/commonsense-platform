@@ -39,8 +39,18 @@ export default function defineExperiments(
         allowNull: true,
         defaultValue: false,
       },
-      // True once an abandoned assignment's pendingCount reservation was released.
+      // True once the stale-reservation sweep released this abandoned
+      // country-sampling row's pendingCount (tc or geo; legacy label
+      // 'besample-sampling' included). finished + staleSwept
+      // means the participant finished after the sweep, so nothing was left to release.
       staleSwept: {
+        type: dataTypes.BOOLEAN,
+        allowNull: false,
+        defaultValue: false,
+      },
+      // True once this experiment's answers were counted toward the
+      // participant's self-reported country in statementcountryratings.
+      selfReportCredited: {
         type: dataTypes.BOOLEAN,
         allowNull: false,
         defaultValue: false,

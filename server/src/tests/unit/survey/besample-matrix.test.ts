@@ -1,3 +1,5 @@
+import { Op } from 'sequelize';
+
 const statementsFindAllMock = jest.fn();
 const ratingsFindAllMock = jest.fn();
 const ratingsFindOrCreateMock = jest.fn();
@@ -55,7 +57,7 @@ describe('besample-matrix', () => {
       ]);
       // Egypt confirmed: statement 1 -> 9 (remaining 1), statement 2 -> 10
       // (remaining 0, filled), statement 3 -> 0 (remaining 10). Every other
-      // tracked country has no row (remaining 10 for all three statements).
+      // country has no row (remaining 10 for all three statements).
       ratingsFindAllMock.mockResolvedValueOnce([
         { statementId: 1, countryCode: '818', confirmedCount: 9 },
         { statementId: 2, countryCode: '818', confirmedCount: 10 },
@@ -88,13 +90,41 @@ describe('besample-matrix', () => {
       expect(ids).toEqual([2]);
     });
 
-    it('returns an empty array for an untracked country code', async () => {
-      statementsFindAllMock.mockResolvedValueOnce([{ id: 1 }]);
-      ratingsFindAllMock.mockResolvedValueOnce([]);
+    it('counts ratings from every country toward the global order', async () => {
+      statementsFindAllMock.mockResolvedValueOnce([
+        { id: 1 },
+        { id: 2 },
+        { id: 3 },
+      ]);
+      // Only countries outside the original Besample 16 have ratings.
+      // Statement 3 is over-filled in France (30, counted as 10); statement 2
+      // has 8 in each of France, Germany and the US (24); statement 1 has none.
+      ratingsFindAllMock.mockResolvedValueOnce([
+        { statementId: 3, countryCode: '250', confirmedCount: 30 },
+        { statementId: 2, countryCode: '250', confirmedCount: 8 },
+        { statementId: 2, countryCode: '276', confirmedCount: 8 },
+        { statementId: 2, countryCode: '840', confirmedCount: 8 },
+      ]);
 
-      const ids = await computeActiveSet('250' /* France, untracked */, 15);
+      // Egypt has no ratings, so its local order is the global order, lowest
+      // R(i) first. Without the cap at 10, statement 3 would rank first.
+      expect(await computeActiveSet('818', 15)).toEqual([2, 3, 1]);
+    });
+
+    it('excludes a statement only for the country that filled it', async () => {
+      statementsFindAllMock.mockResolvedValueOnce([{ id: 1 }, { id: 2 }]);
+      ratingsFindAllMock.mockResolvedValueOnce([
+        { statementId: 1, countryCode: '250', confirmedCount: 10 },
+      ]);
+
+      expect(await computeActiveSet('250', 15)).toEqual([2]); // France
+      expect(await computeActiveSet('276', 15)).toEqual([1, 2]); // Germany
+    });
+
+    it('returns an empty array when no country code is given', async () => {
+      const ids = await computeActiveSet('', 15);
       expect(ids).toEqual([]);
-      expect(experimentsFindAllMock).not.toHaveBeenCalled();
+      expect(statementsFindAllMock).not.toHaveBeenCalled();
     });
   });
 
@@ -112,7 +142,7 @@ describe('besample-matrix', () => {
 
       expect(experimentsUpdateMock).toHaveBeenCalledWith(
         { staleSwept: true },
-        { where: { id: 7, staleSwept: false } },
+        { where: { id: 7, staleSwept: false, finished: false } },
       );
       expect(ratingsUpdateMock).toHaveBeenCalledTimes(1);
     });
@@ -130,22 +160,47 @@ describe('besample-matrix', () => {
   });
 
   describe('bumpCountryRatings', () => {
-    it('dedupes statement ids and increments each row inside a transaction', async () => {
-      const incrementMock = jest.fn().mockResolvedValue(undefined);
-      ratingsFindOrCreateMock.mockImplementation(async () => [
-        { increment: incrementMock },
-        false,
-      ]);
+    it('creates missing cells first, then increments them in one sorted UPDATE inside a transaction', async () => {
+      await bumpCountryRatings('818', [2, 1, 2]);
 
-      await bumpCountryRatings('818', [1, 1, 2]);
-
-      expect(transactionMock).toHaveBeenCalledTimes(1);
-      expect(ratingsFindOrCreateMock).toHaveBeenCalledTimes(2); // deduped
-      expect(incrementMock).toHaveBeenCalledTimes(2);
-      expect(incrementMock).toHaveBeenCalledWith(
-        'confirmedCount',
-        expect.objectContaining({ by: 1 }),
+      // Cells are created outside the transaction, deduped and sorted.
+      expect(ratingsBulkCreateMock).toHaveBeenCalledWith(
+        [
+          { statementId: 1, countryCode: '818' },
+          { statementId: 2, countryCode: '818' },
+        ],
+        { ignoreDuplicates: true },
       );
+      expect(transactionMock).toHaveBeenCalledTimes(1);
+      // One UPDATE for every cell, so concurrent bumps can't lock in opposite orders.
+      expect(ratingsUpdateMock).toHaveBeenCalledTimes(1);
+      expect(ratingsUpdateMock.mock.calls[0][1].where).toEqual({
+        countryCode: '818',
+        statementId: { [Op.in]: [1, 2] },
+      });
+    });
+
+    it('retries the transaction when it is picked as a deadlock victim', async () => {
+      const deadlock = Object.assign(new Error('Deadlock found'), {
+        parent: { code: 'ER_LOCK_DEADLOCK' },
+      });
+      transactionMock
+        .mockImplementationOnce(() => Promise.reject(deadlock))
+        .mockImplementation((cb: (t: unknown) => unknown) => cb({}));
+
+      await bumpCountryRatings('818', [1]);
+
+      expect(transactionMock).toHaveBeenCalledTimes(2);
+      expect(ratingsUpdateMock).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not retry other errors', async () => {
+      transactionMock.mockImplementationOnce(() =>
+        Promise.reject(new Error('boom')),
+      );
+
+      await expect(bumpCountryRatings('818', [1])).rejects.toThrow('boom');
+      expect(transactionMock).toHaveBeenCalledTimes(1);
     });
 
     it('is a no-op for an empty statement list', async () => {
