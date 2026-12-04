@@ -5,18 +5,23 @@ module.exports = {
   async up(queryInterface, Sequelize) {
     const experiments = await queryInterface.describeTable('experiments');
     if (!experiments.selfReportCredited) {
+      // Existing rows are already covered by the historical bootstrap
+      // (npm run bootstrap:country-matrix), so live crediting must skip them.
+      // A NOT NULL column added with DEFAULT 1 backfills every existing row
+      // in the same ALTER, so a partially failed run can't leave rows unmarked.
       await queryInterface.addColumn('experiments', 'selfReportCredited', {
         type: Sequelize.BOOLEAN,
         allowNull: false,
-        defaultValue: false,
+        defaultValue: true,
       });
-
-      // Existing rows are already covered by the historical bootstrap
-      // (npm run bootstrap:country-matrix), so live crediting must skip them.
-      await queryInterface.sequelize.query(
-        'UPDATE experiments SET selfReportCredited = 1',
-      );
     }
+
+    // New rows must start uncredited. Safe to run on every attempt.
+    await queryInterface.changeColumn('experiments', 'selfReportCredited', {
+      type: Sequelize.BOOLEAN,
+      allowNull: false,
+      defaultValue: false,
+    });
 
     // Crediting looks up a session's demographics on every survey completion.
     const indexes = await queryInterface.showIndex('individuals');

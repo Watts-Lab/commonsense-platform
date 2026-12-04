@@ -95,6 +95,17 @@ async function creditExperiment(
 
   await withLockRetry(() =>
     db.sequelize.transaction(async (transaction) => {
+      // Serializes credits for the same session: the dedupe below must see
+      // any credit another experiment of this session commits concurrently.
+      // Locks are taken in id order so concurrent transactions don't deadlock.
+      await experiments.findAll({
+        where: { sessionId },
+        attributes: ['id'],
+        order: [['id', 'ASC']],
+        lock: transaction.LOCK.UPDATE,
+        transaction,
+      });
+
       // Claiming the flag is atomic, so concurrent triggers credit once.
       const [claimed] = await experiments.update(
         { selfReportCredited: true },
