@@ -5,7 +5,7 @@ import { answers, experiments as experimentModel } from '../db/models';
 import experiments from '../survey/experiments';
 import {
   createExperiment,
-  updateExperiment,
+  finishExperiment,
 } from '../survey/experiments/utils/save-experiment';
 import { saveIndividualDB } from '../survey/experiments/utils/save-individual';
 import { GetStatementsWeighted } from '../survey/treatments/weighted-random.treatment';
@@ -19,6 +19,7 @@ import {
   creditOnDemographics,
   isDemographicsType,
 } from '../survey/experiments/utils/self-reported-ratings';
+import { isCountrySamplingType } from '../survey/experiments/utils/country-sampling-types';
 import { sendMetaEvent } from './meta';
 
 // CloudFront's 2-letter viewer country (e.g. "DE"); undefined when the request didn't pass through CloudFront.
@@ -271,13 +272,18 @@ export const saveExperiment = async (
   const eventSourceUrl = req.headers.referer || req.body.eventSourceUrl;
 
   try {
-    await updateExperiment(experimentId, { finished: true });
+    const justFinished = await finishExperiment(experimentId);
 
-    // Non-fatal: never block completion on a matrix update.
+    // Non-fatal: never block completion on a matrix update. Only the call
+    // that finished the row touches the matrix; a repeat would release the
+    // reservation again (freeing a slot another session holds) and, for tc,
+    // count the same ratings twice.
     try {
-      const experiment = await experimentModel.findByPk(experimentId, {
-        attributes: ['experimentType', 'experimentInfo', 'staleSwept'],
-      });
+      const experiment = justFinished
+        ? await experimentModel.findByPk(experimentId, {
+            attributes: ['experimentType', 'experimentInfo', 'staleSwept'],
+          })
+        : null;
       const experimentInfo = experiment?.get('experimentInfo') as
         | {
             countryCode?: string;
@@ -288,11 +294,15 @@ export const saveExperiment = async (
         | undefined;
 
       if (
-        experiment?.get('experimentType') === 'besample-sampling' &&
+        experiment &&
+        isCountrySamplingType(experiment.get('experimentType')) &&
         experimentInfo?.countryCode &&
         experimentInfo.params?.ids?.length
       ) {
-        // A sweep already released this reservation if the session finished late.
+        // Read after finishing: the sweep only claims unfinished rows, so
+        // either it claimed this one first (staleSwept, already released) or
+        // it never will -- the reservation is released exactly once, for tc
+        // and geo assignments alike.
         const holdsReservation = !experiment.get('staleSwept');
         if (experimentInfo.countrySource === 'geo') {
           // Organic participants are counted by self-reported country

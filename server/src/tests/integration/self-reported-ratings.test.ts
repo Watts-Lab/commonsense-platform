@@ -295,4 +295,32 @@ describe('statementcountryratings from self-reported country', () => {
 
     expect((await counts()).has(`${s1}:${FRANCE}`)).toBe(false);
   });
+
+  it("still treats a session with a pre-rename 'besample-sampling' row as Besample", async () => {
+    const [s1] = await seedStatements(1);
+    // A Besample assignment from before countrySource and the rename.
+    await db.experiments.create({
+      sessionId: 'legacy-besample',
+      experimentId: 'legacy',
+      experimentType: 'besample-sampling',
+      experimentInfo: { countryCode: EGYPT, params: { ids: [s1] } },
+      statementList: [{ id: s1, statement: 'a' }],
+      finished: true,
+      selfReportCredited: true,
+    });
+    // Its later round is never counted by self-report.
+    const later = await db.experiments.create({
+      sessionId: 'legacy-besample',
+      experimentId: 'later',
+      experimentType: 'daily-experiment',
+      statementList: [{ id: s1, statement: 'a' }],
+      finished: false,
+    });
+    await answer('legacy-besample', [s1]);
+
+    await submitDemographics('legacy-besample', 'France');
+    await finish(later.get('id'));
+
+    expect((await counts()).has(`${s1}:${FRANCE}`)).toBe(false);
+  });
 });

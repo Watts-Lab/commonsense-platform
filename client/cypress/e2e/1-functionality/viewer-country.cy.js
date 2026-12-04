@@ -55,10 +55,10 @@ describe("Viewer country and country-targeted sampling", () => {
     const sessionId = `${RUN}-any-country`;
     requestStatements(sessionId, { country: "DE" })
       .its("body.experimentType")
-      .should("equal", "besample-sampling");
+      .should("equal", "country-sampling");
 
     savedInfo(sessionId).then(({ type, info }) => {
-      expect(type).to.equal("besample-sampling");
+      expect(type).to.equal("country-sampling");
       expect(info.countryCode).to.equal("276");
       expect(info.countrySource).to.equal("geo");
       expect(info.viewerCountry).to.equal("DE");
@@ -69,7 +69,7 @@ describe("Viewer country and country-targeted sampling", () => {
     const sessionId = `${RUN}-tc-france`;
     requestStatements(sessionId, { tc: "250" })
       .its("body.experimentType")
-      .should("equal", "besample-sampling");
+      .should("equal", "country-sampling");
 
     savedInfo(sessionId).then(({ info }) => {
       expect(info.countryCode).to.equal("250");
@@ -81,10 +81,10 @@ describe("Viewer country and country-targeted sampling", () => {
     const sessionId = `${RUN}-geo-only`;
     requestStatements(sessionId, { country: "BR" })
       .its("body.experimentType")
-      .should("equal", "besample-sampling");
+      .should("equal", "country-sampling");
 
     savedInfo(sessionId).then(({ type, info }) => {
-      expect(type).to.equal("besample-sampling");
+      expect(type).to.equal("country-sampling");
       expect(info.countryCode).to.equal("076");
       expect(info.countrySource).to.equal("geo");
       expect(info.viewerCountry).to.equal("BR");
@@ -95,7 +95,7 @@ describe("Viewer country and country-targeted sampling", () => {
     const sessionId = `${RUN}-tc-wins`;
     requestStatements(sessionId, { country: "BR", tc: "818" })
       .its("body.experimentType")
-      .should("equal", "besample-sampling");
+      .should("equal", "country-sampling");
 
     savedInfo(sessionId).then(({ info }) => {
       expect(info.countryCode).to.equal("818");
@@ -117,7 +117,7 @@ describe("Viewer country and country-targeted sampling", () => {
     [missing, malformed].forEach((sessionId) => {
       savedInfo(sessionId).then(({ type, info }) => {
         expect(info).to.not.have.property("viewerCountry");
-        expect(type).to.not.equal("besample-sampling");
+        expect(type).to.not.equal("country-sampling");
         expect(info).to.not.have.property("countryCode");
       });
     });

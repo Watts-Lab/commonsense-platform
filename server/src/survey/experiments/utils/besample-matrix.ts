@@ -6,13 +6,14 @@ import {
   experiments,
 } from '../../../db/models';
 import { ALL_COUNTRY_CODES } from './country-codes';
+import { COUNTRY_SAMPLING_TYPES } from './country-sampling-types';
 
 // A cell (statement, country) is "filled" once it has this many confirmed
 // ratings -- see strategy.md Step 2.
 const MIN_RATINGS = 10;
 
-// Session timeout for an in-flight (unfinished) besample-sampling assignment
-// before its reservation is released -- see strategy.md Step 7.
+// Session timeout for an in-flight (unfinished) country-sampling assignment --
+// Besample (tc) or IP-located (geo) -- before its reservation is released.
 const SESSION_TTL_MS = 45 * 60 * 1000;
 
 // How often the global row-priority order is recomputed -- see strategy.md
@@ -142,10 +143,11 @@ export async function releasePending(
 }
 
 // Frees reservations of unfinished assignments older than SESSION_TTL_MS, bounded per call.
+// Covers every country-sampling row (tc and geo, either label), since all reserve cells.
 export async function sweepStaleReservations(): Promise<void> {
   const stale = await experiments.findAll({
     where: {
-      experimentType: 'besample-sampling',
+      experimentType: COUNTRY_SAMPLING_TYPES,
       finished: false,
       staleSwept: false,
       createdAt: { [Op.lt]: new Date(Date.now() - SESSION_TTL_MS) },
@@ -155,10 +157,19 @@ export async function sweepStaleReservations(): Promise<void> {
   });
 
   for (const row of stale) {
-    // Only the caller that flips the flag releases, so concurrent sweeps can't double-release.
+    // Only the caller that flips the flag releases, so concurrent sweeps can't
+    // double-release. Re-checking finished closes the gap between the SELECT
+    // above and this claim: a session that finishes in between has released
+    // its own reservation (saveExperiment saw staleSwept still false).
     const [claimed] = await experiments.update(
       { staleSwept: true },
-      { where: { id: row.get('id') as number, staleSwept: false } },
+      {
+        where: {
+          id: row.get('id') as number,
+          staleSwept: false,
+          finished: false,
+        },
+      },
     );
     if (!claimed) continue;
 

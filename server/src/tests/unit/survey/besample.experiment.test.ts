@@ -95,7 +95,7 @@ describe('besample experiment', () => {
       const result = (await besampleExperiment.treatmentAssigner(
         [
           {
-            experiment_name: 'besample-sampling',
+            experiment_name: 'country-sampling',
             params: {},
             function: jest.fn(),
           },
@@ -104,7 +104,10 @@ describe('besample experiment', () => {
       )) as any;
 
       expect(findExperimentMock).toHaveBeenCalledWith({
-        where: { sessionId: 'session-1', experimentType: 'besample-sampling' },
+        where: {
+          sessionId: 'session-1',
+          experimentType: ['country-sampling', 'besample-sampling'],
+        },
       });
       expect(computeActiveSetMock).toHaveBeenCalledWith('076', 15);
       expect(result.countryCode).toBe('076');
@@ -185,7 +188,7 @@ describe('besample experiment', () => {
       expect(result.countrySource).toBe('geo');
     });
 
-    it('returns null when this session already has a besample-sampling experiment', async () => {
+    it('returns null when this session already has a country-sampling experiment', async () => {
       findExperimentMock.mockResolvedValueOnce({ id: 1 });
       const besampleExperiment = (
         await import('../../../survey/experiments/besample.experiment')

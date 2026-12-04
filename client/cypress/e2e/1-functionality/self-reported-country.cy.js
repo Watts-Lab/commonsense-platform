@@ -33,7 +33,7 @@ describe("Self-reported country ratings", () => {
         headers: { "CloudFront-Viewer-Country": "DE" },
       })
       .then(({ body }) => {
-        expect(body.experimentType).to.equal("besample-sampling");
+        expect(body.experimentType).to.equal("country-sampling");
         const answered = body.statements.slice(0, 2).map((s) => s.id);
         answered.forEach((statementId) =>
           cy.queryDb(

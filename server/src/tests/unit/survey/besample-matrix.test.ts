@@ -142,7 +142,7 @@ describe('besample-matrix', () => {
 
       expect(experimentsUpdateMock).toHaveBeenCalledWith(
         { staleSwept: true },
-        { where: { id: 7, staleSwept: false } },
+        { where: { id: 7, staleSwept: false, finished: false } },
       );
       expect(ratingsUpdateMock).toHaveBeenCalledTimes(1);
     });

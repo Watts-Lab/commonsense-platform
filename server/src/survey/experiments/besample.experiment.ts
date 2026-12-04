@@ -2,6 +2,10 @@ import { experiments } from '../../db/models';
 import { GetStatementById } from '../treatments/statement-by-id.treatment';
 import { resolveCountryFromRequest } from './utils/country-codes';
 import { computeActiveSet } from './utils/besample-matrix';
+import {
+  COUNTRY_SAMPLING,
+  COUNTRY_SAMPLING_TYPES,
+} from './utils/country-sampling-types';
 
 interface RequestLike {
   query?: Record<string, unknown>;
@@ -22,13 +26,11 @@ function resolveCountry(req: RequestLike) {
 const ACTIVE_SET_SIZE = 15;
 
 const experiment = {
-  experimentName: 'besample-sampling',
+  // Covers Besample and organic participants alike (`countrySource` tells them
+  // apart). Rows from before the rename are 'besample-sampling'; see
+  // country-sampling-types.ts.
+  experimentName: COUNTRY_SAMPLING,
 
-  // The name predates sampling every country; it now covers Besample and
-  // organic participants alike (`countrySource` tells them apart). Kept so
-  // existing rows, the once-per-session guard and the reservation sweep all
-  // keep matching.
-  //
   // Highest priority wins: any participant whose country is known gets the
   // row-priority dynamic-frontier assignment over the default (0) or
   // daily-experiment (0).
@@ -52,7 +54,9 @@ const experiment = {
     const country = resolveCountry(req);
     if (!country) return null;
 
-    // A session gets exactly one besample-sampling assignment, ever. Without
+    // A session gets exactly one country-sampling assignment, ever (under
+    // either label, so a session assigned before the rename isn't
+    // assigned again). Without
     // this guard, a participant who finishes and then revisits the same URL
     // (back button, reload, resent link) would fall past step 1's "resume
     // unfinished experiment" check in returnStatements (their prior row is
@@ -64,7 +68,7 @@ const experiment = {
     const sessionId = req?.query?.sessionId as string | undefined;
     if (sessionId) {
       const alreadyAssigned = await experiments.findOne({
-        where: { sessionId, experimentType: 'besample-sampling' },
+        where: { sessionId, experimentType: COUNTRY_SAMPLING_TYPES },
       });
       if (alreadyAssigned) return null;
     }

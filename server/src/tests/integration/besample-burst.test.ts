@@ -85,7 +85,7 @@ describe('Besample burst of simultaneous visitors from one country', () => {
     );
     for (const res of responses) {
       expect(res.status).toBe(200);
-      expect(res.body.experimentType).toBe('besample-sampling');
+      expect(res.body.experimentType).toBe('country-sampling');
     }
 
     const perStatement: Record<number, number> = {};

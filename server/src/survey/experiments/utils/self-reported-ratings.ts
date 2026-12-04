@@ -10,7 +10,7 @@
 //   - demographics being saved (saveIndividual), for any already-finished,
 //     not-yet-credited experiment of the session.
 //
-// Besample sessions (a besample-sampling row assigned by `tc`) keep their own
+// Besample sessions (a country-sampling row assigned by `tc`) keep their own
 // counting by `tc` country on completion and are never credited here.
 import { Op } from 'sequelize';
 import { answers, db, experiments, individuals } from '../../../db/models';
@@ -20,6 +20,7 @@ import {
   withLockRetry,
 } from './besample-matrix';
 import { resolveCountryCodeFromName } from './country-codes';
+import { COUNTRY_SAMPLING_TYPES } from './country-sampling-types';
 
 const DEMOGRAPHICS_TYPES = ['demographics', 'demographicsLongInternational'];
 
@@ -36,10 +37,11 @@ export function countryFromDemographics(
   return resolveCountryCodeFromName(responses?.country_reside);
 }
 
-// Rows assigned before countrySource existed were all tc-based.
+// Rows assigned before countrySource existed (all labeled 'besample-sampling')
+// were all tc-based.
 async function isBesampleSession(sessionId: string): Promise<boolean> {
   const rows = await experiments.findAll({
-    where: { sessionId, experimentType: 'besample-sampling' },
+    where: { sessionId, experimentType: COUNTRY_SAMPLING_TYPES },
     attributes: ['experimentInfo'],
   });
   return rows.some(
