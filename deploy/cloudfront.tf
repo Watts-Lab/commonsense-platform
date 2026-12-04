@@ -99,3 +99,55 @@ output "cloudfront_domain_name" {
   description = "CloudFront hostname; test with curl --connect-to before switching DNS."
   value       = aws_cloudfront_distribution.main.domain_name
 }
+
+# Separate distribution for the Penn hostname: a distribution can use only one viewer certificate.
+resource "aws_cloudfront_distribution" "penn" {
+  enabled         = true
+  is_ipv6_enabled = false
+  aliases         = ["commonsense.seas.upenn.edu"]
+  price_class     = "PriceClass_100"
+  comment         = "commonsense-penn"
+
+  origin {
+    domain_name = aws_lb.main.dns_name
+    origin_id   = "commonsense-alb"
+
+    custom_origin_config {
+      http_port              = 80
+      https_port             = 443
+      origin_protocol_policy = "https-only"
+      origin_ssl_protocols   = ["TLSv1.2"]
+    }
+  }
+
+  default_cache_behavior {
+    target_origin_id         = "commonsense-alb"
+    viewer_protocol_policy   = "redirect-to-https"
+    allowed_methods          = ["DELETE", "GET", "HEAD", "OPTIONS", "PATCH", "POST", "PUT"]
+    cached_methods           = ["GET", "HEAD"]
+    compress                 = true
+    cache_policy_id          = aws_cloudfront_cache_policy.no_cache.id
+    origin_request_policy_id = aws_cloudfront_origin_request_policy.viewer_country.id
+  }
+
+  restrictions {
+    geo_restriction {
+      restriction_type = "none"
+    }
+  }
+
+  viewer_certificate {
+    acm_certificate_arn      = var.penn_certificate_arn
+    ssl_support_method       = "sni-only"
+    minimum_protocol_version = "TLSv1.2_2021"
+  }
+
+  tags = {
+    Project = "commonsense"
+  }
+}
+
+output "cloudfront_penn_domain_name" {
+  description = "CloudFront hostname for commonsense.seas.upenn.edu; test with curl --connect-to before switching."
+  value       = aws_cloudfront_distribution.penn.domain_name
+}

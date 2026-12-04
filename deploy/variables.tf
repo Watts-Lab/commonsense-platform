@@ -57,3 +57,14 @@ variable "cloudfront_route53_enabled" {
   type        = bool
   default     = false
 }
+
+variable "penn_certificate_arn" {
+  description = "us-east-1 ACM certificate for commonsense.seas.upenn.edu (the extra certificate on the ALB listener)."
+  type        = string
+}
+
+variable "cloudfront_penn_route53_enabled" {
+  description = "Point upenn.commonsensicality.org at CloudFront; leave false until the Penn distribution is tested."
+  type        = bool
+  default     = false
+}

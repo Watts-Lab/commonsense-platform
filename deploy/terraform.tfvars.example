@@ -10,3 +10,6 @@ bastion_key_name    = "your-ec2-keypair"
 alert_email         = "you@example.com"
 
 cloudfront_route53_enabled = false
+
+penn_certificate_arn            = "arn:aws:acm:us-east-1:000000000000:certificate/xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
+cloudfront_penn_route53_enabled = false

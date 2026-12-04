@@ -37,6 +37,19 @@ resource "aws_route53_record" "org_acm_validation" {
   records = ["_1fbd327db649c3dce914c56bbac667fd.lrqzvpkdnn.acm-validations.aws."]
 }
 
+# Target of Penn's CNAME for commonsense.seas.upenn.edu, so we can re-point it without involving Penn DNS.
+resource "aws_route53_record" "upenn_alias" {
+  zone_id = aws_route53_zone.org.zone_id
+  name    = "upenn.commonsensicality.org"
+  type    = "A"
+
+  alias {
+    name                   = var.cloudfront_penn_route53_enabled ? aws_cloudfront_distribution.penn.domain_name : "dualstack.${aws_lb.main.dns_name}"
+    zone_id                = var.cloudfront_penn_route53_enabled ? aws_cloudfront_distribution.penn.hosted_zone_id : aws_lb.main.zone_id
+    evaluate_target_health = !var.cloudfront_penn_route53_enabled
+  }
+}
+
 resource "aws_route53_record" "org_dkim" {
   for_each = toset([
     "l7wtsaa4eijjlnfjcvjuhz6qzax5djzl",
