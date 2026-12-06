@@ -63,7 +63,7 @@ const Navbar: React.FC = () => {
                 <Link to="/research">{t("navbar.research")}</Link>
               </li>
               <li className="mb-2">
-                <Link to="/llm-evals">{t("navbar.llmEvals")}</Link>
+                <a href="/report">{t("navbar.exploreData")}</a>
               </li>
               <li className="mb-2">
                 {!user ? (
@@ -94,9 +94,9 @@ const Navbar: React.FC = () => {
               </Link>
             </li>
             <li className="mb-2">
-              <Link to="/llm-evals" className="button-long-text">
-                {t("navbar.llmEvals")}
-              </Link>
+              <a href="/report" className="button-long-text">
+                {t("navbar.exploreData")}
+              </a>
             </li>
             <li className="mb-2">
               {!user ? (
