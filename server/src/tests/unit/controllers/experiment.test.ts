@@ -5,12 +5,15 @@ const answersFindAllMock = jest.fn();
 const experimentFindOneMock = jest.fn();
 const experimentFindByPkMock = jest.fn();
 const createExperimentMock = jest.fn();
-const updateExperimentMock = jest.fn();
+const finishExperimentMock = jest.fn();
 const saveIndividualDBMock = jest.fn();
 const getStatementsWeightedMock = jest.fn();
 const stringyMock = jest.fn((v) => JSON.stringify(v));
 const sendMetaEventMock = jest.fn();
 const bumpCountryRatingsMock = jest.fn();
+const releasePendingMock = jest.fn();
+const creditFinishedExperimentMock = jest.fn();
+const creditOnDemographicsMock = jest.fn();
 
 jest.mock('express-validator', () => ({
   validationResult: (...args: unknown[]) => validationResultMock(...args),
@@ -33,7 +36,7 @@ jest.mock('../../../survey/experiments', () => ({
 
 jest.mock('../../../survey/experiments/utils/save-experiment', () => ({
   createExperiment: (...args: unknown[]) => createExperimentMock(...args),
-  updateExperiment: (...args: unknown[]) => updateExperimentMock(...args),
+  finishExperiment: (...args: unknown[]) => finishExperimentMock(...args),
 }));
 
 jest.mock('../../../survey/experiments/utils/save-individual', () => ({
@@ -55,6 +58,16 @@ jest.mock('../../../controllers/meta', () => ({
 
 jest.mock('../../../survey/experiments/utils/besample-matrix', () => ({
   bumpCountryRatings: (...args: unknown[]) => bumpCountryRatingsMock(...args),
+  releasePending: (...args: unknown[]) => releasePendingMock(...args),
+}));
+
+jest.mock('../../../survey/experiments/utils/self-reported-ratings', () => ({
+  isDemographicsType: (type: unknown) =>
+    type === 'demographics' || type === 'demographicsLongInternational',
+  creditFinishedExperiment: (...args: unknown[]) =>
+    creditFinishedExperimentMock(...args),
+  creditOnDemographics: (...args: unknown[]) =>
+    creditOnDemographicsMock(...args),
 }));
 
 describe('experiment controller', () => {
@@ -72,10 +85,13 @@ describe('experiment controller', () => {
     createExperimentMock.mockResolvedValue({
       get: (key: string) => (key === 'id' ? 99 : 'default'),
     });
-    updateExperimentMock.mockResolvedValue([1]);
+    finishExperimentMock.mockResolvedValue(true);
     sendMetaEventMock.mockResolvedValue({ ok: true });
     saveIndividualDBMock.mockResolvedValue({});
     bumpCountryRatingsMock.mockResolvedValue(undefined);
+    releasePendingMock.mockResolvedValue(undefined);
+    creditFinishedExperimentMock.mockResolvedValue(undefined);
+    creditOnDemographicsMock.mockResolvedValue(undefined);
     answersFindAllMock.mockResolvedValue([]);
   });
 
@@ -239,23 +255,60 @@ describe('experiment controller', () => {
     expect(res.json).toHaveBeenCalledWith({ ok: true });
   });
 
-  it('saveIndividual does not count self-reported demographic countries', async () => {
+  it('saveIndividual credits self-reported country only for demographics', async () => {
     const { saveIndividual } = await import('../../../controllers/experiment');
+    const info = { responses: { country_reside: 'Brazil' } };
 
-    const req: any = {
-      body: {
-        sessionId: 'organic-1',
-        informationType: 'demographics',
-        experimentInfo: { responses: { country_reside: 'Brazil' } },
-      },
-      query: {},
-    };
-    const res: any = { json: jest.fn() };
+    const res = { json: jest.fn() };
+    await saveIndividual(
+      {
+        body: {
+          sessionId: 'organic-1',
+          informationType: 'demographicsLongInternational',
+          experimentInfo: info,
+        },
+        query: {},
+      } as never,
+      res as never,
+    );
+    expect(creditOnDemographicsMock).toHaveBeenCalledWith('organic-1', info);
+    expect(res.json).toHaveBeenCalledWith({ ok: true });
 
-    await saveIndividual(req, res);
-    expect(experimentFindOneMock).not.toHaveBeenCalled();
-    expect(answersFindAllMock).not.toHaveBeenCalled();
-    expect(bumpCountryRatingsMock).not.toHaveBeenCalled();
+    creditOnDemographicsMock.mockClear();
+    await saveIndividual(
+      {
+        body: { sessionId: 'organic-1', informationType: 'CRT' },
+        query: {},
+      } as never,
+      { json: jest.fn() } as never,
+    );
+    expect(creditOnDemographicsMock).not.toHaveBeenCalled();
+  });
+
+  it('saveIndividual still responds ok when saving or crediting fails', async () => {
+    const { saveIndividual } = await import('../../../controllers/experiment');
+    creditOnDemographicsMock.mockRejectedValueOnce(new Error('db down'));
+
+    const res = { json: jest.fn() };
+    await saveIndividual(
+      {
+        body: { sessionId: 's', informationType: 'demographics' },
+        query: {},
+      } as never,
+      res as never,
+    );
+    expect(res.json).toHaveBeenCalledWith({ ok: true });
+
+    saveIndividualDBMock.mockRejectedValueOnce(new Error('insert failed'));
+    const res2 = { json: jest.fn() };
+    await saveIndividual(
+      {
+        body: { sessionId: 's', informationType: 'demographics' },
+        query: {},
+      } as never,
+      res2 as never,
+    );
+    expect(res2.json).toHaveBeenCalledWith({ ok: true });
   });
 
   it('saveExperiment handles validation, success, and failure paths', async () => {
@@ -294,7 +347,7 @@ describe('experiment controller', () => {
     });
 
     await saveExperiment(okReq, okRes);
-    expect(updateExperimentMock).toHaveBeenCalledWith(123, { finished: true });
+    expect(finishExperimentMock).toHaveBeenCalledWith(123);
     expect(sendMetaEventMock).toHaveBeenCalledWith(
       expect.objectContaining({
         eventName: 'SurveyCompleted',
@@ -304,7 +357,7 @@ describe('experiment controller', () => {
     );
     expect(okRes.json).toHaveBeenCalledWith({ ok: true });
 
-    updateExperimentMock.mockRejectedValueOnce(new Error('update failed'));
+    finishExperimentMock.mockRejectedValueOnce(new Error('update failed'));
     const failRes: any = {
       status: jest.fn().mockReturnThis(),
       json: jest.fn(),
@@ -321,12 +374,12 @@ describe('experiment controller', () => {
     });
   });
 
-  it('saveExperiment bumps country ratings for a finished besample-sampling assignment', async () => {
+  it('saveExperiment bumps country ratings for a finished country-sampling assignment', async () => {
     const { saveExperiment } = await import('../../../controllers/experiment');
 
     experimentFindByPkMock.mockResolvedValueOnce({
       get: (key: string) => {
-        if (key === 'experimentType') return 'besample-sampling';
+        if (key === 'experimentType') return 'country-sampling';
         if (key === 'experimentInfo') {
           return { countryCode: '818', params: { ids: [1, 2, 3] } };
         }
@@ -358,7 +411,7 @@ describe('experiment controller', () => {
 
     experimentFindByPkMock.mockResolvedValueOnce({
       get: (key: string) => {
-        if (key === 'experimentType') return 'besample-sampling';
+        if (key === 'experimentType') return 'country-sampling';
         if (key === 'staleSwept') return true;
         if (key === 'experimentInfo') {
           return { countryCode: '818', params: { ids: [1] } };
@@ -384,4 +437,110 @@ describe('experiment controller', () => {
 
     expect(bumpCountryRatingsMock).toHaveBeenCalledWith('818', [1], false);
   });
+
+  it('saveExperiment only releases the reservation for a viewer-country assignment and credits self-report', async () => {
+    const { saveExperiment } = await import('../../../controllers/experiment');
+
+    const row = {
+      get: (key: string) => {
+        if (key === 'sessionId') return 'organic-geo';
+        if (key === 'experimentType') return 'country-sampling';
+        if (key === 'experimentInfo') {
+          return {
+            countryCode: '276',
+            countrySource: 'geo',
+            params: { ids: [1, 2] },
+          };
+        }
+        return undefined;
+      },
+    };
+    experimentFindByPkMock.mockResolvedValue(row);
+    validationResultMock.mockReturnValueOnce({
+      isEmpty: () => true,
+      array: () => [],
+    });
+
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await saveExperiment(
+      {
+        body: { experimentId: 789 },
+        cookies: {},
+        headers: {},
+        session: {},
+        socket: {},
+      } as never,
+      res as never,
+    );
+
+    expect(bumpCountryRatingsMock).not.toHaveBeenCalled();
+    expect(releasePendingMock).toHaveBeenCalledWith('276', [1, 2]);
+    expect(creditFinishedExperimentMock).toHaveBeenCalledWith(
+      789,
+      'organic-geo',
+    );
+    expect(res.json).toHaveBeenCalledWith({ ok: true });
+  });
+
+  const saveRequest = (experimentId: number) =>
+    ({
+      body: { experimentId },
+      cookies: {},
+      headers: {},
+      session: {},
+      socket: {},
+    }) as never;
+
+  const besampleRow = (info: Record<string, unknown>, staleSwept = false) => ({
+    get: (key: string) => {
+      if (key === 'sessionId') return 'session-1';
+      if (key === 'experimentType') return 'country-sampling';
+      if (key === 'staleSwept') return staleSwept;
+      if (key === 'experimentInfo') return info;
+      return undefined;
+    },
+  });
+
+  it('saveExperiment does not release a geo reservation the sweep already released', async () => {
+    const { saveExperiment } = await import('../../../controllers/experiment');
+    experimentFindByPkMock.mockResolvedValue(
+      besampleRow(
+        { countryCode: '276', countrySource: 'geo', params: { ids: [1, 2] } },
+        true,
+      ),
+    );
+
+    const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+    await saveExperiment(saveRequest(790), res as never);
+
+    expect(releasePendingMock).not.toHaveBeenCalled();
+    expect(bumpCountryRatingsMock).not.toHaveBeenCalled();
+    expect(creditFinishedExperimentMock).toHaveBeenCalledWith(790, 'session-1');
+    expect(res.json).toHaveBeenCalledWith({ ok: true });
+  });
+
+  it.each([
+    ['tc', { countryCode: '818', countrySource: 'tc', params: { ids: [1] } }],
+    ['geo', { countryCode: '276', countrySource: 'geo', params: { ids: [1] } }],
+  ])(
+    'saveExperiment leaves the matrix alone on a repeated save of a finished %s assignment',
+    async (_source, info) => {
+      const { saveExperiment } =
+        await import('../../../controllers/experiment');
+      finishExperimentMock.mockResolvedValueOnce(false); // already finished
+      experimentFindByPkMock.mockResolvedValue(besampleRow(info));
+
+      const res = { status: jest.fn().mockReturnThis(), json: jest.fn() };
+      await saveExperiment(saveRequest(791), res as never);
+
+      expect(releasePendingMock).not.toHaveBeenCalled();
+      expect(bumpCountryRatingsMock).not.toHaveBeenCalled();
+      // The self-report credit is idempotent on its own, so it still runs.
+      expect(creditFinishedExperimentMock).toHaveBeenCalledWith(
+        791,
+        'session-1',
+      );
+      expect(res.json).toHaveBeenCalledWith({ ok: true });
+    },
+  );
 });
